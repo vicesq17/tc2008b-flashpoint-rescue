@@ -4,57 +4,144 @@
 
 using System.Collections;
 using System.Collections.Generic;
-using UnityEditor;
 using UnityEngine;
 using UnityEngine.Networking;
+using TMPro;
+ 
+// 1. Estructuras de datos que coinciden con el JSON enviado desde Python
+[System.Serializable]
+public class AgentData
+{
+    public int id;
+    public int x;
+    public int y;
+    public bool cargando_huevo;
+}
+
+[System.Serializable]
+public class GameStateData
+{
+    public int step;
+    public List<AgentData> agentes;
+    public int huevos_rescatados;
+    public int huevos_perdidos;
+    public int dano_estructura;
+    public bool game_over;
+    public bool victoria;
+}
 
 public class WebClient : MonoBehaviour
 {
-    // IEnumerator - yield return
-    IEnumerator SendData(string data)
+    [Header("Configuracion de red")]
+    public string serverUrl = "http://localhost:8585";
+    public float tiempoEntreTurnos = 1.0f; // Segundos entre cada paso
+
+    [Header("Conversión del mapa 3D")]
+    public float origenX = -44.0f; // Coordenada X de la casilla (0,0)
+    public float origenY = 1.0f; // Altura del suelo Y
+    public float origenZ = 35.0f; // Coordenada Z de la casilla (0,0)
+    public float espaciado = 10.0f; // Tamaño de casilla (10x10)
+    public bool invertirZ = false; // Marcar True en Inspector si el eje Z avanza invertido
+
+    [Header("Agentes")]
+    public GameObject[] cavernicolaObjects;
+
+    [Header("IU")]
+    public TextMeshProUGUI rondaText;
+    public TextMeshProUGUI rescatadosText;
+    public TextMeshProUGUI perdidosText;
+    public TextMeshProUGUI derrumbeText;
+    public TextMeshProUGUI endgameText;
+
+    private bool simulacionActiva = true;
+
+    private void Start()
+    {
+        StartCoroutine(LoopSimulacion());
+    }
+
+    IEnumerator LoopSimulacion()
+    {
+        yield return StartCoroutine(PedirEstadoAlServidor("init"));
+        yield return new WaitForSeconds(tiempoEntreTurnos);
+
+        while (simulacionActiva)
+        {
+            yield return StartCoroutine(PedirEstadoAlServidor("step"));
+            yield return new WaitForSeconds(tiempoEntreTurnos);
+        }
+    }
+
+    IEnumerator PedirEstadoAlServidor(string accion)
     {
         WWWForm form = new WWWForm();
-        form.AddField("bundle", "the data");
-        string url = "http://localhost:8585";
-        using (UnityWebRequest www = UnityWebRequest.Post(url, form))
+        form.AddField("request", accion);
+        using (UnityWebRequest www = UnityWebRequest.Post(serverUrl, form))
         {
-            byte[] bodyRaw = System.Text.Encoding.UTF8.GetBytes(data);
-            www.uploadHandler = (UploadHandler)new UploadHandlerRaw(bodyRaw);
-            www.downloadHandler = (DownloadHandler)new DownloadHandlerBuffer();
-            //www.SetRequestHeader("Content-Type", "text/html");
             www.SetRequestHeader("Content-Type", "application/json");
-
-            yield return www.SendWebRequest();          // Talk to Python
-            if(www.isNetworkError || www.isHttpError)
+            yield return www.SendWebRequest();
+            if (www.result != UnityWebRequest.Result.Success)
             {
-                Debug.Log(www.error);
+                Debug.LogWarning("Esperando respuesta del server de python (" + serverUrl + ")...");
             }
             else
             {
-                Debug.Log(www.downloadHandler.text);    // Answer from Python
-                Vector3 tPos = JsonUtility.FromJson<Vector3>(www.downloadHandler.text.Replace('\'', '\"'));
-                //Debug.Log("Form upload complete!");
-                Debug.Log(tPos);
+                string jsonRecibido = www.downloadHandler.text;
+                GameStateData estado = JsonUtility.FromJson<GameStateData>(jsonRecibido);
+
+                if (estado != null)
+                {
+                    ActualizarUI(estado);
+                    ActualizarPosicionCavernicolas(estado);
+
+                    if (estado.game_over)
+                    {
+                        simulacionActiva = false;
+                    }
+                }
             }
         }
-
     }
 
-
-    // Start is called before the first frame update
-    void Start()
+    void ActualizarUI(GameStateData estado)
     {
-        //string call = "What's up?";
-        Vector3 fakePos = new Vector3(3.44f, 0, -15.707f);
-        string json = EditorJsonUtility.ToJson(fakePos);
-        //StartCoroutine(SendData(call));
-        StartCoroutine(SendData(json));
-        // transform.localPosition
+        if (rondaText != null) rondaText.text = "Ronda: " + estado.step;
+        if (rescatadosText != null) rescatadosText.text = "Rescatados: " + estado.huevos_rescatados + " / 7";
+        if (perdidosText != null) perdidosText.text = "Perdidos: " + estado.huevos_perdidos + " / 4";
+        if (derrumbeText != null) derrumbeText.text = "Derrumbe: " + estado.dano_estructura + " / 25";
+        if (endgameText != null)
+        {
+            if (estado.game_over)
+            {
+                if (estado.victoria)
+                {
+                    endgameText.text = "VICTORIA! Ya tienes qué desayunar";
+                }
+                else
+                {
+                    endgameText.text = "DERROTA! La cueva se ha derrumbado";
+                }
+            }
+            else
+            {
+                endgameText.text = "Juego en curso...";
+            }
+        }
     }
 
-    // Update is called once per frame
-    void Update()
+    void ActualizarPosicionCavernicolas(GameStateData estado)
     {
-        
+        if (estado.agentes == null || cavernicolaObjects == null) return;
+        for (int i = 0; i < estado.agentes.Count; i++)
+        {
+            AgentData datosAgente = estado.agentes[i];
+            if (i < cavernicolaObjects.Length && cavernicolaObjects[i] != null)
+            {
+                float posX = origenX + (datosAgente.x * espaciado);
+                float posZ = invertirZ ? (origenZ - (datosAgente.y * espaciado)) : (origenZ + (datosAgente.y * espaciado));
+
+                cavernicolaObjects[i].transform.position = new Vector3(posX, origenY, posZ);
+            }
+        }
     }
 }
