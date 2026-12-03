@@ -8,6 +8,13 @@ using UnityEngine;
 using UnityEngine.Networking;
 using TMPro;
  
+[System.Serializable]
+public class CoordData
+{
+    public int x;
+    public int y;
+}
+
 // 1. Estructuras de datos que coinciden con el JSON enviado desde Python
 [System.Serializable]
 public class AgentData
@@ -16,6 +23,7 @@ public class AgentData
     public int x;
     public int y;
     public bool cargando_huevo;
+    public List<CoordData> ruta;
 }
 
 [System.Serializable]
@@ -23,6 +31,10 @@ public class GameStateData
 {
     public int step;
     public List<AgentData> agentes;
+    public List<CoordData> humo;
+    public List<CoordData> lava;
+    public List<CoordData> nidos;
+    public List<CoordData> huevos_rotos;
     public int huevos_rescatados;
     public int huevos_perdidos;
     public int dano_estructura;
@@ -46,6 +58,22 @@ public class WebClient : MonoBehaviour
     [Header("Agentes")]
     public GameObject[] cavernicolaObjects;
 
+    [Header("Prefabs del tablero")]
+    public GameObject humoPrefab;
+    public GameObject lavaPrefab;
+    public GameObject nidoPrefab;
+    public GameObject huevoEnteroPrefab;
+    public GameObject huevoRotoPrefab;
+    public float alturaSuelo = 1.2f;
+    public float alturaHuevoCargado = 1.1f;
+
+    private List<GameObject> Humos = new List<GameObject>();
+    private List<GameObject> Lavas = new List<GameObject>();
+    private List<GameObject> Nidos = new List<GameObject>();
+    private List<GameObject> HuevosRotos = new List<GameObject>();
+    private GameObject[] huevosCargados;
+    private Coroutine[] corrutinasMovimiento;
+
     [Header("IU")]
     public TextMeshProUGUI rondaText;
     public TextMeshProUGUI rescatadosText;
@@ -57,6 +85,8 @@ public class WebClient : MonoBehaviour
 
     private void Start()
     {
+        if (cavernicolaObjects != null) corrutinasMovimiento = new Coroutine[cavernicolaObjects.Length];
+        InicializarHuevosCargados();
         StartCoroutine(LoopSimulacion());
     }
 
@@ -93,6 +123,10 @@ public class WebClient : MonoBehaviour
                 {
                     ActualizarUI(estado);
                     ActualizarPosicionCavernicolas(estado);
+                    SincronizarCapa(estado.humo, humoPrefab, Humos);
+                    SincronizarCapa(estado.lava, lavaPrefab, Lavas);
+                    SincronizarCapa(estado.nidos, nidoPrefab, Nidos);
+                    SincronizarCapa(estado.huevos_rotos, huevoRotoPrefab, HuevosRotos);
 
                     if (estado.game_over)
                     {
@@ -130,17 +164,116 @@ public class WebClient : MonoBehaviour
     }
 
     void ActualizarPosicionCavernicolas(GameStateData estado)
-    {
-        if (estado.agentes == null || cavernicolaObjects == null) return;
-        for (int i = 0; i < estado.agentes.Count; i++)
-        {
-            AgentData datosAgente = estado.agentes[i];
-            if (i < cavernicolaObjects.Length && cavernicolaObjects[i] != null)
-            {
-                float posX = origenX + (datosAgente.x * espaciado);
-                float posZ = invertirZ ? (origenZ - (datosAgente.y * espaciado)) : (origenZ + (datosAgente.y * espaciado));
+{
+    if (estado.agentes == null || cavernicolaObjects == null) return;
 
-                cavernicolaObjects[i].transform.position = new Vector3(posX, origenY, posZ);
+    for (int i = 0; i < estado.agentes.Count; i++)
+    {
+        AgentData datosAgente = estado.agentes[i];
+        if (i < cavernicolaObjects.Length && cavernicolaObjects[i] != null)
+        {
+            if (huevosCargados != null && i < huevosCargados.Length && huevosCargados[i] != null)
+            {
+                huevosCargados[i].SetActive(datosAgente.cargando_huevo);
+            }
+
+            if (corrutinasMovimiento != null && corrutinasMovimiento[i] != null)
+            {
+                StopCoroutine(corrutinasMovimiento[i]);
+            }
+
+            corrutinasMovimiento[i] = StartCoroutine(MoverPorRuta(cavernicolaObjects[i].transform, datosAgente));
+        }
+    }
+}
+
+IEnumerator MoverPorRuta(Transform agenteTransform, AgentData datos)
+{
+    List<Vector3> puntos = new List<Vector3>();
+
+    if (datos.ruta != null && datos.ruta.Count > 0)
+    {
+        foreach (CoordData paso in datos.ruta)
+        {
+            float px = origenX + (paso.x * espaciado);
+            float pz = invertirZ ? (origenZ - (paso.y * espaciado)) : (origenZ + (paso.y * espaciado));
+            puntos.Add(new Vector3(px, origenY, pz));
+        }
+    }
+    else
+    {
+        float px = origenX + (datos.x * espaciado);
+        float pz = invertirZ ? (origenZ - (datos.y * espaciado)) : (origenZ + (datos.y * espaciado));
+        puntos.Add(new Vector3(px, origenY, pz));
+    }
+
+    // Usa el 85% del tiempo del tiempo del turno para recorrer la ruta antes de la siguiente petición
+    float duracionTotal = Mathf.Max(0.1f, tiempoEntreTurnos * 0.85f);
+    float tiempoPorCasilla = duracionTotal / puntos.Count;
+
+    foreach (Vector3 destino in puntos)
+    {
+        Vector3 inicio = agenteTransform.position;
+        float transcurrido = 0f;
+
+        Vector3 direccion = destino - inicio;
+        direccion.y = 0f;
+        if (direccion.sqrMagnitude > 0.001f)
+        {
+            agenteTransform.rotation = Quaternion.LookRotation(direccion);
+        }
+
+        while (transcurrido < tiempoPorCasilla)
+        {
+            transcurrido += Time.deltaTime;
+            float t = Mathf.Clamp01(transcurrido / tiempoPorCasilla);
+            agenteTransform.position = Vector3.Lerp(inicio, destino, t);
+            yield return null;
+        }
+
+        agenteTransform.position = destino;
+    }
+}
+
+    void InicializarHuevosCargados()
+    {
+        if (cavernicolaObjects == null || huevoEnteroPrefab == null) return;
+
+        huevosCargados = new GameObject[cavernicolaObjects.Length];
+        for (int i = 0; i < cavernicolaObjects.Length; i++)
+        {
+            if (cavernicolaObjects[i] != null)
+            {
+                GameObject huevo = Instantiate(huevoEnteroPrefab, cavernicolaObjects[i].transform);
+                huevo.transform.localPosition = new Vector3(0f, alturaHuevoCargado, 0f);
+                huevo.SetActive(false);
+                huevosCargados[i] = huevo;
+            }
+        }
+    }
+
+    void SincronizarCapa(List<CoordData> coords, GameObject prefab, List<GameObject> pool)
+    {
+        if (prefab == null) return;
+        int total = (coords != null) ? coords.Count : 0;
+
+        while (pool.Count < total)
+        {
+            pool.Add(Instantiate(prefab));
+        }
+
+        for (int i = 0; i < pool.Count; i++)
+        {
+            if (i < total)
+            {
+                float posX = origenX + (coords[i].x * espaciado);
+                float posZ = invertirZ ? (origenZ - (coords[i].y * espaciado)) : (origenZ + (coords[i].y * espaciado));
+                pool[i].SetActive(true);
+                pool[i].transform.position = new Vector3(posX, alturaSuelo, posZ);
+            }
+            else
+            {
+                pool[i].SetActive(false);
             }
         }
     }

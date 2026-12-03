@@ -42,13 +42,27 @@ class Server(BaseHTTPRequestHandler):
                     "id": agente.unique_id,
                     "x": agente.pos[0],
                     "y": agente.pos[1],
-                    "cargando_huevo": agente.cargando_huevo
+                    "cargando_huevo": agente.cargando_huevo,
+                    "ruta": [{"x": paso[0], "y": paso[1]} for paso in agente.ruta_turno]
                 })
+        lista_humo = []
+        lista_lava = []
+        for (x, y), estado in modelo_juego.estado_casillas.items():
+            if estado == "humo":
+                lista_humo.append({"x": x, "y": y})
+            elif estado == "lava":
+                lista_lava.append({"x": x, "y": y})
+        lista_nidos = [{"x": x, "y": y} for (x, y) in modelo_juego.puntos_interes.keys()]
+        lista_huevos_rotos = [{"x": x, "y": y} for (x, y) in modelo_juego.huevos_rotos]
 
         # Estructuración de la información que se enviará a Unity
         estado_juego = {
             "step": modelo_juego.steps,
             "agentes": lista_agentes,
+            "humo": lista_humo,
+            "lava": lista_lava,
+            "nidos": lista_nidos,
+            "huevos_rotos": lista_huevos_rotos,
             "huevos_rescatados": modelo_juego.huevos_rescatados,
             "huevos_perdidos": modelo_juego.huevos_perdidos,
             "dano_estructura": modelo_juego.dano_estructura,

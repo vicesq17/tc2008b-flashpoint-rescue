@@ -22957,7 +22957,7 @@ MonoBehaviour:
   origenY: 1
   origenZ: 35
   espaciado: 10
-  invertirZ: 0
+  invertirZ: 1
   cavernicolaObjects:
   - {fileID: 1664316201}
   - {fileID: 1819110260}
@@ -22965,6 +22965,13 @@ MonoBehaviour:
   - {fileID: 397113012}
   - {fileID: 353849861}
   - {fileID: 1966764735}
+  humoPrefab: {fileID: 6407272155901003263, guid: 7d920202e164eef4896f5fe8ab2551f3, type: 3}
+  lavaPrefab: {fileID: 5414401860689915585, guid: 50ff89cfe3da1d2408217a5888167184, type: 3}
+  nidoPrefab: {fileID: 919132149155446097, guid: d6f226724be50124cb204379a19220c4, type: 3}
+  huevoEnteroPrefab: {fileID: 919132149155446097, guid: 6f9f673898f97fd488d579a3f8140ace, type: 3}
+  huevoRotoPrefab: {fileID: 919132149155446097, guid: c3cfffe513f7a764dad1e4cb66898299, type: 3}
+  alturaSuelo: 1.2
+  alturaHuevoCargado: 1.1
   rondaText: {fileID: 1660983162}
   rescatadosText: {fileID: 163726332}
   perdidosText: {fileID: 340595813}

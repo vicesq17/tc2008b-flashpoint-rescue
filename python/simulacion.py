@@ -29,9 +29,11 @@ class CavernicolaRandom(Agent):
         # Métricas de seguimiento
         self.huevos_rescatados = 0
         self.pasos_dados = 0
+        self.ruta_turno = []
 
     def move(self, destino, costo):
         self.model.grid.move_agent(self, destino)
+        self.ruta_turno.append(destino)
         self.puntos_accion -= costo
         self.pasos_dados += 1
 
@@ -44,6 +46,7 @@ class CavernicolaRandom(Agent):
             self.model.registrar_rescate()
 
     def step(self):
+        self.ruta_turno = []
         self.puntos_accion += 4
         while self.puntos_accion > 0:
             acciones_disponibles = []
@@ -99,7 +102,7 @@ class CavernicolaRandom(Agent):
         if self.puntos_accion < 2:
             return []
         vecinos = self.model.grid.get_neighborhood(self.pos, moore=False, include_center=True)
-        charcos_lava = [pos for pos in vecinos if self.model.es_lava(pos)]
+        charcos_lava = [pos for pos in vecinos if self.model.es_lava(pos) and (pos == self.pos or self.model.puede_ir(self.pos, pos))]
         return charcos_lava
 
     def abre_puerta(self, puerta):
@@ -119,6 +122,7 @@ class CuevaModel(Model):
         self.paredes = {}
         self.estado_casillas = {}
         self.puntos_interes = {}
+        self.huevos_rotos = set()
         self.huevos_rescatados = 0
         self.huevos_perdidos = 0
         self.dano_estructura = 0
@@ -145,10 +149,6 @@ class CuevaModel(Model):
         for x in range(10):
             for y in range(8):
                 self.estado_casillas[(x, y)] = "limpio"
-        # Puntos iniciales con lava
-        lava_inicial = [(3, 3), (3, 4), (4, 3), (4, 4), (5, 4), (5, 5)]
-        for pos in lava_inicial:
-            self.estado_casillas[pos] = "lava"
         # Puntos de interés iniciales
         pi_iniciales = {(2, 2): "huevo", (6, 2): "falsa_alarma", (5, 2): "huevo"}
         for pos, tipo in pi_iniciales.items():
@@ -189,6 +189,7 @@ class CuevaModel(Model):
             tipo = self.puntos_interes[pos]
             del self.puntos_interes[pos] # Lo elimina del mapa
             if tipo == "falsa_alarma":
+                self.huevos_rotos.add(pos)
                 # Se revela que era un huevo roto
                 print("Falsa alarma, el huevo estaba roto")
             elif tipo == "huevo":
@@ -213,6 +214,7 @@ class CuevaModel(Model):
             self.estado_casillas[destino] = "humo"
         elif estado_actual == "humo":
             self.estado_casillas[destino] = "lava"
+            self.huevos_rotos.discard(destino)
         elif estado_actual == "lava":
             self.explota(destino)
         self.propagacion()
@@ -226,6 +228,7 @@ class CuevaModel(Model):
                     vecinos = self.grid.get_neighborhood(pos, moore=False, include_center=False)
                     if any(self.estado_casillas.get(v) == "lava" and self.puede_ir(pos, v) for v in vecinos):
                         self.estado_casillas[pos] = "lava"
+                        self.huevos_rotos.discard(pos)
                         cambio = True
 
     def explota(self, pos_origen):
@@ -238,6 +241,7 @@ class CuevaModel(Model):
                     self.huevos_perdidos += 1
                     print(f'un huevo que cargaba el agente {agente.unique_id} fue quebrado')
                 self.grid.move_agent(agente, agente.pos_inicial)
+                agente.ruta_turno.append(agente.pos_inicial)
                 print(f'El agente {agent.unique_id} fue alcanzado por una explosion')
         
         direcciones = [(0, 1), (0, -1), (1, 0), (-1, 0)]
@@ -260,6 +264,7 @@ class CuevaModel(Model):
                     break
             else:
                 self.estado_casillas[pos_vecina] = "lava"
+                self.huevos_rotos.discard(pos_vecina)
                 if pos_vecina in self.puntos_interes:
                     if self.puntos_interes[pos_vecina] == "huevo":
                         self.huevos_perdidos += 1
@@ -273,7 +278,9 @@ class CuevaModel(Model):
 
     def reponer_pi(self):
         if len(self.puntos_interes) < 3:
-            casillas_disponibles = [(x, y) for x in range(1, 9) for y in range(1, 7) if self.estado_casillas.get((x, y)) == "limpio" and (x, y) not in self.puntos_interes]
+            casillas_disponibles = [(x, y) for x in range(1, 9)
+                                    for y in range(1, 7)
+                                    if self.estado_casillas.get((x, y)) == "limpio" and (x, y) not in self.puntos_interes and (x, y) not in self.huevos_rotos]
             if casillas_disponibles:
                 nueva_pos = random.choice(casillas_disponibles)
                 tipo_pi = random.choice(["huevo", "falsa_alarma"])
@@ -284,6 +291,7 @@ class CuevaModel(Model):
         if self.game_over:
             return
 
+        self.huevos_rotos.clear()
         self.agents.do("step")
         self.propagar_lava()
         self.reponer_pi()
