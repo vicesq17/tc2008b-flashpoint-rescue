@@ -8,6 +8,8 @@ import json
 from simulacion import CuevaModel, CavernicolaRandom
 
 # Instancia del modelo del juego
+estrategia = "random"
+semilla = None
 modelo_juego = CuevaModel(num_cavernicolas=6)
 
 class Server(BaseHTTPRequestHandler):
@@ -30,9 +32,18 @@ class Server(BaseHTTPRequestHandler):
 
         # Al darle play en Unity, reinicia la partida desde cero
         if "init" in post_body:
-            modelo_juego = CuevaModel(num_cavernicolas=6)
+            modelo_juego = CuevaModel(num_cavernicolas=6, estrategia=estrategia, rng=semilla)
+        elif modelo_juego is None:
+            self.send_error(503, "Partida interrumpida. Reinicia con init.")
+            return
         elif not modelo_juego.game_over:
-            modelo_juego.step()
+            try:
+                modelo_juego.step()
+            except Exception:
+                logging.exception("Turno interrumpido")
+                modelo_juego = None
+                self.send_error(500, "Turno interrumpido. Reinicia con init.")
+                return
 
         # Extrae la posición de los 6 agentes
         lista_agentes = []
@@ -58,6 +69,12 @@ class Server(BaseHTTPRequestHandler):
         # Estructuración de la información que se enviará a Unity
         estado_juego = {
             "step": modelo_juego.steps,
+            "estructuras": [
+                {"borde": f"{a[0]}{a[1]}_{b[0]}{b[1]}",
+                 "estado": min(modelo_juego.impactos_pared.get((a, b), 0), 2)
+                 if tipo == "muro" else int(tipo == "puerta_abierta")}
+                for (a, b), tipo in modelo_juego.paredes.items()
+            ],
             "agentes": lista_agentes,
             "humo": lista_humo,
             "lava": lista_lava,
@@ -87,8 +104,12 @@ def run(server_class=HTTPServer, handler_class=Server, port=8585):
     logging.info("Stopping httpd...\n")
 
 if __name__ == '__main__':
-    from sys import argv
-    if len(argv) == 2:
-        run(port=int(argv[1]))
-    else:
-        run()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("port", nargs="?", type=int, default=8585)
+    parser.add_argument("--estrategia", choices=["random", "astar"], default="random")
+    parser.add_argument("--semilla", type=int)
+    args = parser.parse_args()
+    estrategia, semilla = args.estrategia, args.semilla
+    modelo_juego = CuevaModel(estrategia=estrategia, rng=semilla)
+    run(port=args.port)

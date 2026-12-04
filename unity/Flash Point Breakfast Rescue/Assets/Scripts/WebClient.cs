@@ -27,8 +27,16 @@ public class AgentData
 }
 
 [System.Serializable]
+public class EstructuraData
+{
+    public string borde;
+    public int estado;
+}
+
+[System.Serializable]
 public class GameStateData
 {
+    public List<EstructuraData> estructuras;
     public int step;
     public List<AgentData> agentes;
     public List<CoordData> humo;
@@ -81,11 +89,52 @@ public class WebClient : MonoBehaviour
     public TextMeshProUGUI derrumbeText;
     public TextMeshProUGUI endgameText;
 
+    public GameObject paredIntacta, paredDanada, paredDestruida, puertaCerrada, puertaAbierta;
+    private Dictionary<string, Transform> estructuras = new Dictionary<string, Transform>();
+    private Dictionary<string, int> estados = new Dictionary<string, int>();
+
+    void RegistrarEstructuras(string grupo)
+    {
+        foreach (Transform estructura in GameObject.Find(grupo).transform)
+        {
+            string borde = estructura.name.Substring(estructura.name.IndexOf('_') + 1);
+            estructuras.Add(borde, estructura);
+            estados.Add(borde, 0);
+        }
+    }
+
+    void ActualizarEstructuras(List<EstructuraData> cambios)
+    {
+        if (cambios == null) return;
+        foreach (var dato in cambios)
+        {
+            // Las cuatro entradas exteriores abiertas son huecos en Main.
+            if (!estructuras.TryGetValue(dato.borde, out Transform original)) continue;
+            if (estados[dato.borde] == dato.estado) continue;
+            GameObject referencia;
+            if (original.parent.name == "Puertas")
+                referencia = dato.estado == 0 ? puertaCerrada : puertaAbierta;
+            else
+                referencia = dato.estado == 0 ? paredIntacta : dato.estado == 1 ? paredDanada : paredDestruida;
+
+            foreach (Transform piedra in referencia.transform)
+            {
+                Transform instancia = original.Find(piedra.name);
+                instancia.localPosition = piedra.localPosition;
+                instancia.localRotation = piedra.localRotation;
+                instancia.localScale = piedra.localScale;
+            }
+            estados[dato.borde] = dato.estado;
+        }
+    }
+
     private bool simulacionActiva = true;
 
     private void Start()
     {
         if (cavernicolaObjects != null) corrutinasMovimiento = new Coroutine[cavernicolaObjects.Length];
+        RegistrarEstructuras("/Environment/Paredes");
+        RegistrarEstructuras("/Environment/Puertas");
         InicializarHuevosCargados();
         StartCoroutine(LoopSimulacion());
     }
@@ -112,6 +161,13 @@ public class WebClient : MonoBehaviour
             yield return www.SendWebRequest();
             if (www.result != UnityWebRequest.Result.Success)
             {
+                if (www.responseCode >= 500)
+                {
+                    simulacionActiva = false;
+                    if (endgameText != null) endgameText.text = "Partida interrumpida";
+                    Debug.LogError("Turno interrumpido: HTTP " + www.responseCode + " - " + www.error);
+                    yield break;
+                }
                 Debug.LogWarning("Esperando respuesta del server de python (" + serverUrl + ")...");
             }
             else
@@ -121,6 +177,7 @@ public class WebClient : MonoBehaviour
 
                 if (estado != null)
                 {
+                    ActualizarEstructuras(estado.estructuras);
                     ActualizarUI(estado);
                     ActualizarPosicionCavernicolas(estado);
                     SincronizarCapa(estado.humo, humoPrefab, Humos);
@@ -153,7 +210,9 @@ public class WebClient : MonoBehaviour
                 }
                 else
                 {
-                    endgameText.text = "DERROTA! La cueva se ha derrumbado";
+                    endgameText.text = estado.huevos_perdidos >= 4
+                        ? "DERROTA! Se perdieron cuatro huevos"
+                        : "DERROTA! La cueva se ha derrumbado";
                 }
             }
             else

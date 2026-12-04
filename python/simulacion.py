@@ -13,7 +13,8 @@ from mesa.datacollection import DataCollector
 from mesa.batchrunner import batch_run
 
 # Importamos los siguientes paquetes para el mejor manejo de valores numéricos.
-import random
+import heapq
+from time import perf_counter
 import numpy as np
 import pandas as pd
 import seaborn as sns
@@ -48,7 +49,7 @@ class CavernicolaRandom(Agent):
     def step(self):
         self.ruta_turno = []
         self.puntos_accion += 4
-        while self.puntos_accion > 0:
+        while self.puntos_accion > 0 and not self.model.game_over:
             acciones_disponibles = []
             movimientos = self.obtener_movimientos_validos()
             if movimientos:
@@ -62,14 +63,14 @@ class CavernicolaRandom(Agent):
 
             if not acciones_disponibles:
                 break
-            accion = random.choice(acciones_disponibles)
+            accion = self.random.choice(acciones_disponibles)
             if accion=="mover":
-                destino, costo = random.choice(movimientos)
+                destino, costo = self.random.choice(movimientos)
                 self.move(destino, costo)
             elif accion=="abrir_puerta":
                 self.abre_puerta(puerta)
             elif accion=="extinguir_lava":
-                lava = random.choice(lavas)
+                lava = self.random.choice(lavas)
                 self.extingue_lava(lava)
 
     # Obtiene las casillas vecinas válidad y su costo
@@ -79,14 +80,13 @@ class CavernicolaRandom(Agent):
         for vecino in vecinos:
             # Comprueba con el modelo si no hay un muro o una puerta que se interponga
             if self.model.puede_ir(self.pos, vecino):
-                costo = 1
-                if self.cargando_huevo:
-                    costo+=1
-                if self.model.es_lava(vecino):
-                    costo+=1
+                costo = self.costo_movimiento(vecino)
                 if self.puntos_accion >= costo:
                     opciones.append((vecino, costo))
         return opciones
+
+    def costo_movimiento(self, vecino):
+        return 1 + int(self.cargando_huevo) + int(self.model.es_lava(vecino))
 
     def puertas_cerradas_vecinas(self):
         if self.puntos_accion < 1:
@@ -114,12 +114,66 @@ class CavernicolaRandom(Agent):
         self.puntos_accion -= 2
 
 
+class CavernicolaAStar(CavernicolaRandom):
+    def siguiente_paso(self, objetivos):
+        # Un movimiento siempre cuesta al menos un PA. Manhattan no sobreestima.
+        def heuristica(pos):
+            return min(abs(pos[0]-x) + abs(pos[1]-y) for x, y in objetivos)
+
+        pendientes = [(heuristica(self.pos), 0, self.pos)]
+        costos = {self.pos: 0}
+        anterior = {}
+        while pendientes:
+            _, costo, pos = heapq.heappop(pendientes)
+            if costo != costos[pos]:
+                continue
+            if pos in objetivos:
+                while pos in anterior and anterior[pos] != self.pos:
+                    pos = anterior[pos]
+                return pos
+            for vecino in self.model.grid.get_neighborhood(pos, False):
+                puerta = self.model.es_puerta_cerrada(pos, vecino)
+                if not puerta and not self.model.puede_ir(pos, vecino):
+                    continue
+                nuevo = costo + self.costo_movimiento(vecino) + int(puerta)
+                if nuevo < costos.get(vecino, float("inf")):
+                    anterior[vecino] = pos
+                    costos[vecino] = nuevo
+                    heapq.heappush(pendientes, (nuevo + heuristica(vecino), nuevo, vecino))
+        return None
+
+    def step(self):
+        self.ruta_turno = []
+        self.puntos_accion += 4
+        while self.puntos_accion > 0 and not self.model.game_over:
+            objetivos = ({pos for pos in self.model.estado_casillas if self.model.es_campamento(pos)}
+                         if self.cargando_huevo else set(self.model.puntos_interes))
+            objetivos.discard(self.pos)
+            destino = self.siguiente_paso(objetivos) if objetivos else None
+            if destino and self.model.es_puerta_cerrada(self.pos, destino):
+                self.abre_puerta(destino)
+                continue
+            movimientos = dict(self.obtener_movimientos_validos())
+            if destino in movimientos:
+                self.move(destino, movimientos[destino])
+            elif destino is not None:
+                break  # Acumular PA para el siguiente turno.
+            elif movimientos:
+                destino = self.random.choice(list(movimientos))
+                self.move(destino, movimientos[destino])
+            else:
+                break
+
+
 class CuevaModel(Model):
-    def __init__(self, num_cavernicolas=6):
-        super().__init__()
+    def __init__(self, num_cavernicolas=6, estrategia="random", rng=None):
+        super().__init__(rng=rng)
+        self.inicio = perf_counter()
+        clase_agente = {"random": CavernicolaRandom, "astar": CavernicolaAStar}[estrategia]
         self.num_cavernicolas = num_cavernicolas
         self.grid = MultiGrid(width=10, height=8, torus=False)
         self.paredes = {}
+        self.impactos_pared = {}
         self.estado_casillas = {}
         self.puntos_interes = {}
         self.huevos_rotos = set()
@@ -132,12 +186,15 @@ class CuevaModel(Model):
 
         posiciones_iniciales = [(6, 0), (0, 2), (0, 3), (9, 4), (9, 5), (3, 7)]
         for i in range(self.num_cavernicolas):
-            agente = CavernicolaRandom(self, pos_inicial=posiciones_iniciales[i])
+            agente = clase_agente(self, pos_inicial=posiciones_iniciales[i])
             self.grid.place_agent(agente, posiciones_iniciales[i])
 
         self.datacollector = DataCollector(model_reporters={"Rescatados": "huevos_rescatados",
                                                             "Perdidos": "huevos_perdidos",
-                                                            "Daño": "dano_estructura"})
+                                                            "Daño": "dano_estructura",
+                                                            "Resultado": lambda m: ("victoria" if m.victoria else "derrota") if m.game_over else "limite",
+                                                            "Rondas": "steps",
+                                                            "Segundos": lambda m: perf_counter() - m.inicio})
 
     # Registra todos los muros y puertas entre dos casillas
     def agregar_pared(self, pos1, pos2, tipo):
@@ -205,8 +262,8 @@ class CuevaModel(Model):
     def propagar_lava(self):
         if self.game_over:
             return
-        x = random.randint(1, 8)
-        y = random.randint(1, 6)
+        x = self.random.randint(1, 8)
+        y = self.random.randint(1, 6)
         destino = (x, y)
         estado_actual = self.estado_casillas.get(destino, "limpio")
 
@@ -239,11 +296,16 @@ class CuevaModel(Model):
                     agente.cargando_huevo = False
                     agente.estado = "buscandoHuevo"
                     self.huevos_perdidos += 1
+                    if self.huevos_perdidos >= 4:
+                        self.game_over = True
                     print(f'un huevo que cargaba el agente {agente.unique_id} fue quebrado')
                 self.grid.move_agent(agente, agente.pos_inicial)
                 agente.ruta_turno.append(agente.pos_inicial)
-                print(f'El agente {agent.unique_id} fue alcanzado por una explosion')
+                print(f'El agente {agente.unique_id} fue alcanzado por una explosion')
         
+        if self.game_over:
+            return
+
         direcciones = [(0, 1), (0, -1), (1, 0), (-1, 0)]
         for dx, dy in direcciones:
             x, y = pos_origen
@@ -255,6 +317,8 @@ class CuevaModel(Model):
             estado_pared = self.paredes.get(llave_pared, "libre")
             if estado_pared in ["muro", "puerta_cerrada"]:
                 self.dano_estructura += 1
+                if estado_pared == "muro":
+                    self.impactos_pared[llave_pared] = self.impactos_pared.get(llave_pared, 0) + 1
                 if estado_pared == "puerta_cerrada":
                     self.paredes[llave_pared] = "puerta_abierta"
                 if self.dano_estructura >= 25:
@@ -282,8 +346,8 @@ class CuevaModel(Model):
                                     for y in range(1, 7)
                                     if self.estado_casillas.get((x, y)) == "limpio" and (x, y) not in self.puntos_interes and (x, y) not in self.huevos_rotos]
             if casillas_disponibles:
-                nueva_pos = random.choice(casillas_disponibles)
-                tipo_pi = random.choice(["huevo", "falsa_alarma"])
+                nueva_pos = self.random.choice(casillas_disponibles)
+                tipo_pi = self.random.choice(["huevo", "falsa_alarma"])
                 self.puntos_interes[nueva_pos] = tipo_pi
                 print(f'nuevo punto de interes en {nueva_pos}')
 
@@ -294,5 +358,7 @@ class CuevaModel(Model):
         self.huevos_rotos.clear()
         self.agents.do("step")
         self.propagar_lava()
-        self.reponer_pi()
+        if not self.game_over:
+            self.reponer_pi()
+        self.running = not self.game_over
         self.datacollector.collect(self)
