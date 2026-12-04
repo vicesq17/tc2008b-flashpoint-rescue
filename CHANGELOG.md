@@ -1,4 +1,24 @@
-# Registro de cambios
+﻿# Registro de cambios
+
+## [1.0.0] - 2026-12-03
+
+### Added
+
+- Estrategia A* y selección de estrategia desde el servidor.
+- Estados visuales de puertas y paredes.
+- Mejoras de interfaz y decoración.
+- Comparación experimental con 400 partidas.
+
+### Fixed
+
+- Error durante explosiones.
+- Manejo de errores del servidor.
+- Mensajes de finalización de partida.
+
+### Documentation
+
+- Instrucciones de instalación y ejecución.
+- Resultados comparativos y gráficas.
 
 ## [0.0.1] - UNRELEASED
 
@@ -15,3 +35,4 @@
 ### Added
 
 - Creación del repositorio.
+
